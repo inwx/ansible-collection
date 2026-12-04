@@ -178,6 +178,7 @@ options:
             - Only works with `state=present`
             - This will delete all other records with the same record name and type.
             - When using multiple values, this ensures only the specified records exist.
+            - For C(type=CAA) only records with the same C(tag) are replaced, so e.g. C(issue) and C(iodef) records can coexist.
         type: bool
         required: false
         default: false
@@ -228,7 +229,7 @@ options:
             - The record value.
             - Can be a single value or a list of values for multiple records.
             - When providing a list, multiple records will be created with the same name and type.
-            - When using C(solo=true) with multiple values, all existing records of the same name/type will be replaced.
+            - When using C(solo=true) with multiple values, all existing records of the same name/type will be replaced (for C(type=CAA) only those with the same C(tag)).
             - Required for C(state=present).
         type: raw
         required: false
@@ -631,6 +632,30 @@ EXAMPLES = '''
     type: A
     record: test
     value: 127.0.0.1
+    solo: yes
+    username: test_user
+    password: test_password
+
+- name: Ensure that there is only one CAA issue record for example.com
+  inwx.collection.dns:
+    domain: example.com
+    type: CAA
+    record: ''
+    flag: '128'
+    tag: issue
+    value: letsencrypt.org
+    solo: yes
+    username: test_user
+    password: test_password
+
+- name: Ensure that there is only one CAA iodef record for example.com (the issue record is kept, solo only replaces CAA records with the same tag)
+  inwx.collection.dns:
+    domain: example.com
+    type: CAA
+    record: ''
+    flag: '128'
+    tag: iodef
+    value: 'mailto:abuse@example.com'
     solo: yes
     username: test_user
     password: test_password
@@ -1304,6 +1329,17 @@ def create_record(module, value=None):
 
     created_records = get_records(module)
     if created_records:
+        # With a list value get_records() returns every record of this name and type (e.g. CAA records
+        # with other tags that solo mode keeps), so return the record that was just created.
+        res_data = result.get('resData')
+        created_id = res_data.get('id') if isinstance(res_data, dict) else None
+        if created_id is not None:
+            for record in created_records:
+                if str(record['id']) == str(created_id):
+                    return record
+        for record in created_records:
+            if record['content'] == record_content:
+                return record
         return created_records[0]
 
     module.fail_json(msg='Record was created successfully but could not be fetched afterwards.')
@@ -1352,6 +1388,32 @@ def records_match_desired_values(module, existing_records):
             return False
     
     return True
+
+
+def get_caa_record_tag(content):
+    """Extract the tag from CAA record content ('<flag> <tag> "<value>"'). Returns None if it can't be parsed."""
+    parts = str(content).split(None, 2)
+    if len(parts) < 2 or not parts[0].isdigit():
+        return None
+    # RFC 8659: matching of tags is case insensitive
+    return parts[1].lower()
+
+
+def filter_solo_records(module, records):
+    """
+    Narrow down the records that solo mode is allowed to replace.
+
+    For CAA records the tag (issue, issuewild, iodef) defines a separate property, so solo mode
+    only replaces records with the same tag and leaves records with other tags untouched.
+    """
+    if not records:
+        return records
+
+    if str(module.params['type']) == 'CAA':
+        desired_tag = str(module.params['tag']).lower()
+        return [record for record in records if get_caa_record_tag(record['content']) == desired_tag]
+
+    return records
 
 
 def delete_record(module, record_id):
@@ -1448,7 +1510,7 @@ def run_module():
         if isinstance(values, list):
             # handle solo mode differently for multiple values
             if bool(module.params['solo']):
-                all_records = get_records(module, ignore_content=True)
+                all_records = filter_solo_records(module, get_records(module, ignore_content=True))
                 if all_records and records_match_desired_values(module, all_records):
                     # no changes needed
                     module.exit_json(changed=False, result={'record': all_records[0]})
@@ -1476,7 +1538,7 @@ def run_module():
         # single value logic
         if bool(module.params['solo']):
             solomode_deletions = False
-            all_records = get_records(module, ignore_content=True)
+            all_records = filter_solo_records(module, get_records(module, ignore_content=True))
             if all_records:
                 for record in all_records:
                     if record['content'] != build_record_content(module):

@@ -407,6 +407,30 @@ Module for managing dns records via the api.
     solo: yes
     username: test_user
     password: test_password
+
+- name: Ensure that there is only one CAA issue record for example.com
+  inwx.collection.dns:
+    domain: example.com
+    type: CAA
+    record: ''
+    flag: '128'
+    tag: issue
+    value: letsencrypt.org
+    solo: yes
+    username: test_user
+    password: test_password
+
+- name: Ensure that there is only one CAA iodef record for example.com (the issue record is kept, solo only replaces CAA records with the same tag)
+  inwx.collection.dns:
+    domain: example.com
+    type: CAA
+    record: ''
+    flag: '128'
+    tag: iodef
+    value: 'mailto:abuse@example.com'
+    solo: yes
+    username: test_user
+    password: test_password
 ```
 
 ## Options
@@ -560,6 +584,7 @@ options:
             - Wether the record should be the only one for that record name and type.
             - Only works with `state=present`
             - This will delete all other records with the same record name and type.
+            - For C(type=CAA) only records with the same C(tag) are replaced, so e.g. C(issue) and C(iodef) records can coexist.
         type: bool
         required: false
         default: false
