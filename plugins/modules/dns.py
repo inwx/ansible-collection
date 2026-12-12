@@ -229,6 +229,9 @@ options:
             - Can be a single value or a list of values for multiple records.
             - When providing a list, multiple records will be created with the same name and type.
             - When using C(solo=true) with multiple values, all existing records of the same name/type will be replaced.
+            - For C(ALIAS), C(CNAME), C(MX), C(NS), C(PTR) and C(SRV) records the target is always absolute.
+              A final dot is optional and removed before the value is sent, as INWX stores targets without it.
+              The root name C(.) is kept.
             - Required for C(state=present).
         type: raw
         required: false
@@ -893,6 +896,22 @@ def remove_suffix(input_string, suffix):
     return input_string
 
 
+def normalize_target(target):
+    """
+    Bring a host name target into the form the INWX API stores it in.
+
+    INWX stores targets of ALIAS, CNAME, MX, NS, PTR and SRV records without
+    the final dot and treats them as absolute. A target given as FQDN with a
+    final dot would therefore never match the stored content, and the record
+    would be reported as changed (or replaced in solo mode) on every run.
+    The root name "." (null MX, RFC 7505; "no service" SRV, RFC 2782) is kept.
+    """
+    target = str(target)
+    if target == '.':
+        return target
+    return remove_suffix(target, '.')
+
+
 def get_single_value(module):
     """Extract a single value from module.params['value'], handling both strings and lists."""
     value = module.params['value']
@@ -960,7 +979,7 @@ def build_record_smimea(module):
 
 
 def build_record_srv(module):
-    value = get_single_value(module)
+    value = normalize_target(get_single_value(module))
     return str(module.params['weight']) + ' ' + str(module.params['port']) + ' ' + value
 
 
@@ -979,8 +998,8 @@ def build_record_uri(module):
     return str(module.params['priority']) + ' ' + str(module.params['weight']) + ' "' + value + '"'
 
 
-def build_record_mx(module):
-    return remove_suffix(get_single_value(module), '.')
+def build_record_target(module):
+    return normalize_target(get_single_value(module))
 
 
 def build_default_record(module):
@@ -992,20 +1011,20 @@ def build_record_content(module):
         'A': build_default_record,
         'AAAA': build_default_record,
         'AFSDB': build_record_afsdb,
-        'ALIAS': build_default_record,
+        'ALIAS': build_record_target,
         'CAA': build_record_caa,
         'CERT': build_record_cert,
-        'CNAME': build_default_record,
+        'CNAME': build_record_target,
         'HINFO': build_default_record,
         'HTTPS': build_default_record,
         'IPSECKEY': build_default_record,
         'KEY': build_record_key,
         'LOC': build_default_record,
-        'MX': build_record_mx,
+        'MX': build_record_target,
         'NAPTR': build_record_naptr,
-        'NS': build_default_record,
+        'NS': build_record_target,
         'OPENPGPKEY': build_record_openpgpkey,
-        'PTR': build_default_record,
+        'PTR': build_record_target,
         'RP': build_default_record,
         'SMIMEA': build_record_smimea,
         'SOA': build_default_record,
